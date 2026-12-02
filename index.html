@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Control Robot 6-DOF | ESP32</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --accent: #38bdf8;
+      --accent-hover: #0284c7;
+      --danger: #ef4444;
+      --ok: #22c55e;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0; padding: 20px;
+      background: var(--bg); color: var(--text);
+      display: flex; justify-content: center;
+    }
+    .container { width: 100%; max-width: 960px; }
+    h1 { margin: 0 0 6px; font-size: 1.6rem; }
+    p.sub { margin: 0 0 20px; color: var(--muted); font-size: 0.95rem; }
+    .card {
+      background: var(--card); border-radius: 14px;
+      padding: 20px; margin-bottom: 18px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.3);
+    }
+    .conn-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input[type="text"], input[type="number"] {
+      background: #0f172a; border: 1px solid #334155; color: var(--text);
+      padding: 10px 14px; border-radius: 8px; font-size: 0.95rem;
+    }
+    input[type="text"] { flex: 1; min-width: 240px; }
+    button {
+      background: var(--accent); color: #0f172a; font-weight: 700;
+      border: none; padding: 10px 18px; border-radius: 8px;
+      cursor: pointer; transition: 0.2s;
+    }
+    button:hover { background: var(--accent-hover); color: #fff; }
+    button.home { background: var(--ok); color: #052e16; width: 100%; margin-top: 10px; }
+    .status {
+      margin-top: 12px; padding: 10px 14px; border-radius: 8px;
+      background: #0f172a; font-size: 0.9rem; border-left: 4px solid var(--accent);
+    }
+    .status.err { border-left-color: var(--danger); color: #fca5a5; }
+    .status.ok { border-left-color: var(--ok); color: #86efac; }
+    .grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 18px; }
+    @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+
+    .dof-item { margin-bottom: 24px; }
+    .dof-header {
+      display: flex; justify-content: space-between;
+      font-size: 0.9rem; margin-bottom: 18px; color: var(--muted);
+    }
+    .range-wrap { position: relative; width: 100%; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    .bubble {
+      position: absolute; top: -28px; transform: translateX(-50%);
+      background: var(--accent); color: #0f172a; font-weight: 800;
+      font-size: 0.78rem; padding: 2px 8px; border-radius: 6px;
+      pointer-events: none; white-space: nowrap;
+    }
+    .bubble::after {
+      content: ""; position: absolute; bottom: -4px; left: 50%;
+      transform: translateX(-50%); border-width: 4px 4px 0;
+      border-style: solid; border-color: var(--accent) transparent transparent;
+    }
+    .xyz-group { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
+    .xyz-group label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 4px; }
+    .xyz-group input { width: 100%; }
+    .telemetria {
+      margin-top: 16px; padding: 12px; background: #0f172a;
+      border-radius: 8px; font-family: monospace; font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+<div class="container">
+  <h1>Control Remoto Brazo Robótico 6-DOF</h1>
+  <p class="sub">Alojado en GitHub Pages • Indicadores flotantes por articulación y Cinemática Inversa</p>
+
+  <div class="card">
+    <div class="conn-bar">
+      <input type="text" id="espUrl" placeholder="Pega aquí la URL del túnel (ej. https://xxxx.trycloudflare.com)" />
+      <button onclick="sincronizarEstado()">Conectar y Sincronizar</button>
+    </div>
+    <div id="statusBox" class="status">Esperando URL del túnel Python. Posición inicial asumida: Vertical (0, 0, 475 mm).</div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3 style="margin-top:0">Indicadores de Grados de Libertad</h3>
+      <div id="slidersContainer"></div>
+      <button class="home" onclick="irVertical()">Regresar a Posición Vertical (Home 0, 0, 475 mm)</button>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">Cinemática Inversa (X, Y, Z)</h3>
+      <div class="xyz-group">
+        <div><label>X (mm)</label><input type="number" id="inX" value="120" /></div>
+        <div><label>Y (mm)</label><input type="number" id="inY" value="0" /></div>
+        <div><label>Z (mm)</label><input type="number" id="inZ" value="420" /></div>
+      </div>
+      <button style="width:100%" onclick="moverPorXYZ()">Mover Punta a Coordenada</button>
+
+      <div class="telemetria" id="telemetriaBox">
+        <strong>Punta Actual (Cinemática Directa):</strong><br>
+        X = 0.0 mm<br>
+        Y = 0.0 mm<br>
+        Z = 475.0 mm
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const DOFS = [
+    { id: 1, name: "DOF 1 - Base (q1)", min: -90, max: 90, val: 0 },
+    { id: 2, name: "DOF 2 - Hombro (q2)", min: -70, max: 70, val: 0 },
+    { id: 3, name: "DOF 3 - Codo (q3)", min: -85, max: 85, val: 0 },
+    { id: 4, name: "DOF 4 - Muñeca Roll (q4)", min: -150, max: 150, val: 0 },
+    { id: 5, name: "DOF 5 - Muñeca Pitch (q5)", min: -150, max: 150, val: 0 },
+    { id: 6, name: "DOF 6 - Efector Final (q6)", min: -150, max: 150, val: 0 }
+  ];
+
+  const urlInput = document.getElementById("espUrl");
+  urlInput.value = localStorage.getItem("esp32_tunnel_url") || "";
+
+  const container = document.getElementById("slidersContainer");
+  DOFS.forEach(d => {
+    const div = document.createElement("div");
+    div.className = "dof-item";
+    div.innerHTML = `
+      <div class="dof-header">
+        <span>${d.name}</span>
+        <span>Rango: ${d.min}° a ${d.max}°</span>
+      </div>
+      <div class="range-wrap">
+        <output class="bubble" id="bubble-${d.id}">${d.val}°</output>
+        <input type="range" id="slider-${d.id}" min="${d.min}" max="${d.max}" step="1" value="${d.val}">
+      </div>
+    `;
+    container.appendChild(div);
+
+    const slider = document.getElementById(`slider-${d.id}`);
+    const bubble = document.getElementById(`bubble-${d.id}`);
+
+    slider.addEventListener("input", () => actualizarBurbuja(slider, bubble));
+    slider.addEventListener("change", () => enviarGradosAlRobot());
+    actualizarBurbuja(slider, bubble);
+  });
+
+  function actualizarBurbuja(slider, bubble) {
+    const val = Number(slider.value);
+    const min = Number(slider.min);
+    const max = Number(slider.max);
+    const pct = ((val - min) * 100) / (max - min);
+    bubble.textContent = `${val}°`;
+    bubble.style.left = `calc(${pct}% + (${8 - pct * 0.15}px))`;
+  }
+
+  function setStatus(msg, tipo = "") {
+    const box = document.getElementById("statusBox");
+    box.textContent = msg;
+    box.className = "status " + tipo;
+  }
+
+  function getBaseUrl() {
+    let u = urlInput.value.trim().replace(/\/$/, "");
+    if (u) localStorage.setItem("esp32_tunnel_url", u);
+    return u;
+  }
+
+  async function enviarGradosAlRobot() {
+    const baseUrl = getBaseUrl();
+    if (!baseUrl) return setStatus("Pega primero la URL del túnel HTTPS.", "err");
+
+    const q = DOFS.map(d => Number(document.getElementById(`slider-${d.id}`).value));
+
+    if (Math.abs(q[1]) + Math.abs(q[2]) > 110) {
+      return setStatus(`BLOQUEADO: Pliegue Hombro+Codo (${Math.abs(q[1]) + Math.abs(q[2])}°) supera 110° y chocaría.`, "err");
+    }
+
+    setStatus("Enviando movimiento al ESP32...", "");
+    try {
+      const query = `q1=${q[0]}&q2=${q[1]}&q3=${q[2]}&q4=${q[3]}&q5=${q[4]}&q6=${q[5]}`;
+      const res = await fetch(`${baseUrl}/mover_grados?${query}`);
+      const data = await res.json();
+
+      if (res.ok && data.status === "ok") {
+        setStatus("Movimiento ejecutado correctamente.", "ok");
+        document.getElementById("telemetriaBox").innerHTML =
+          `<strong>Punta Actual (Cinemática Directa):</strong><br>X = ${data.x} mm<br>Y = ${data.y} mm<br>Z = ${data.z} mm`;
+      } else {
+        setStatus(`Rechazado por ESP32: ${data.mensaje}`, "err");
+      }
+    } catch (e) {
+      setStatus("Error de conexión. Verifica que el script puente_esp32.py siga abierto.", "err");
+    }
+  }
+
+  function moverPorXYZ() {
+    const x = Number(document.getElementById("inX").value);
+    const y = Number(document.getElementById("inY").value);
+    const z = Number(document.getElementById("inZ").value);
+
+    if (Math.hypot(x, y, z) > 475) return setStatus("Fuera de alcance máximo (> 475 mm).", "err");
+    if (z < 120) return setStatus("Altura Z mínima segura: 120 mm.", "err");
+    if (z < 420 && Math.hypot(x, y) < 95) return setStatus("Demasiado cerca del eje central (riesgo de choque).", "err");
+
+    const q1_rad = (x === 0 && y === 0) ? 0 : Math.atan2(y, x);
+    const A = x * Math.cos(q1_rad) + y * Math.sin(q1_rad);
+    const B = z - 170;
+    const D2 = A * A + B * B;
+
+    let interior = -(D2 - 15625) * (D2 - 93025);
+    if (interior < 0) {
+      if (interior > -1) interior = 0;
+      else return setStatus("Posición geométricamente inalcanzable.", "err");
+    }
+
+    const raiz = Math.sqrt(interior);
+    const den_q2 = D2 + 180 * B - 38125;
+    const q2_rad = den_q2 === 0 ? 0 : -2 * Math.atan((180 * A - raiz) / den_q2);
+    const den_q3 = D2 - 15625;
+    const q3_rad = den_q3 === 0 ? 0 : 2 * Math.atan(raiz / den_q3);
+
+    const q1 = (x === 0 && y === 0 && z === 475) ? 0 : Math.round(q1_rad * 180 / Math.PI);
+    const q2 = Math.round(q2_rad * 180 / Math.PI);
+    const q3 = Math.round(q3_rad * 180 / Math.PI);
+
+    if (Math.abs(q1) > 90 || Math.abs(q2) > 70 || Math.abs(q3) > 85 || (Math.abs(q2) + Math.abs(q3)) > 110) {
+      return setStatus(`Bloqueado por seguridad: ángulos requeridos (q2=${q2}°, q3=${q3}°) chocarían.`, "err");
+    }
+
+    [q1, q2, q3].forEach((val, idx) => {
+      const s = document.getElementById(`slider-${idx + 1}`);
+      const b = document.getElementById(`bubble-${idx + 1}`);
+      s.value = val;
+      actualizarBurbuja(s, b);
+    });
+
+    enviarGradosAlRobot();
+  }
+
+  function irVertical() {
+    DOFS.forEach(d => {
+      const s = document.getElementById(`slider-${d.id}`);
+      const b = document.getElementById(`bubble-${d.id}`);
+      s.value = 0;
+      actualizarBurbuja(s, b);
+    });
+    enviarGradosAlRobot();
+  }
+
+  async function sincronizarEstado() {
+    const baseUrl = getBaseUrl();
+    if (!baseUrl) return setStatus("Pega primero la URL del túnel.", "err");
+    try {
+      const res = await fetch(`${baseUrl}/estado`);
+      const data = await res.json();
+      [data.q1, data.q2, data.q3, data.q4, data.q5, data.q6].forEach((val, idx) => {
+        const s = document.getElementById(`slider-${idx + 1}`);
+        const b = document.getElementById(`bubble-${idx + 1}`);
+        s.value = Math.round(val);
+        actualizarBurbuja(s, b);
+      });
+      document.getElementById("telemetriaBox").innerHTML =
+        `<strong>Punta Actual (Cinemática Directa):</strong><br>X = ${data.x} mm<br>Y = ${data.y} mm<br>Z = ${data.z} mm`;
+      setStatus("Sincronizado con los ángulos actuales del ESP32.", "ok");
+    } catch (e) {
+      setStatus("No se pudo conectar al túnel. Verifica la URL y que el ESP32 esté encendido.", "err");
+    }
+  }
+</script>
+</body>
+</html>
